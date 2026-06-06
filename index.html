@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>マインスイーパ 30×16 上級</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .cell {
+    width: 24px; height: 24px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: bold; font-size: 14px;
+    border: 1px solid #94a3b8;
+    background: #cbd5e1;
+    cursor: pointer; user-select: none;
+    box-sizing: border-box;
+  }
+  .cell.open { background: #f1f5f9; cursor: default; }
+  .cell.mine { background: #ef4444; color: #fff; }
+  .cell.flag { background: #fbbf24; color: #1e293b; }
+  .cell:focus { outline: 2px solid #2563eb; outline-offset: -2px; z-index: 2; }
+  .c1 { color: #2563eb; } .c2 { color: #16a34a; } .c3 { color: #dc2626; }
+  .c4 { color: #7c3aed; } .c5 { color: #b45309; } .c6 { color: #0891b2; }
+  .c7 { color: #475569; } .c8 { color: #18181b; }
+  .grid-wrap { overflow: auto; padding: 8px; background: #1e293b; border-radius: 8px; }
+  .grid { display: inline-block; line-height: 0; }
+  .row { white-space: nowrap; }
+  .dialog { background: rgba(0,0,0,0.6); }
+</style>
+</head>
+<body class="bg-slate-100 min-h-screen flex flex-col items-center p-4">
+<header class="w-full max-w-6xl text-center mb-3">
+  <h1 class="text-2xl font-bold text-slate-800">マインスイーパ 30×16 上級</h1>
+  <p class="text-sm text-slate-600">機雷 99 / 初手安全保証 / 左クリック=開放・右クリック=旗・中クリック=周辺チェック</p>
+</header>
+
+<section class="w-full max-w-6xl bg-white rounded-lg shadow p-4 mb-3 flex flex-wrap gap-3 items-center justify-between" aria-label="ゲーム情報">
+  <div class="flex gap-4 items-center">
+    <div><span class="text-xs text-slate-500">残機雷</span>
+      <div class="text-2xl font-mono font-bold text-rose-600" id="mineCount" aria-live="polite">99</div>
+    </div>
+    <div><span class="text-xs text-slate-500">経過秒</span>
+      <div class="text-2xl font-mono font-bold text-blue-600" id="timer" aria-live="polite">0</div>
+    </div>
+    <div><span class="text-xs text-slate-500">状態</span>
+      <div class="text-base font-semibold text-slate-700" id="status" aria-live="polite">準備中</div>
+    </div>
+  </div>
+  <div class="flex gap-2 items-center">
+    <label class="text-sm text-slate-600">拡大
+      <input type="range" id="zoom" min="60" max="160" value="100" class="align-middle">
+      <span id="zoomVal" class="text-xs">100%</span>
+    </label>
+    <button id="resetBtn" class="px-3 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 font-semibold">新しいゲーム</button>
+  </div>
+</section>
+
+<section class="grid-wrap" aria-label="盤面">
+  <div id="board" class="grid" role="grid" aria-rowcount="16" aria-colcount="30" style="transform-origin: top left;"></div>
+</section>
+
+<section class="w-full max-w-6xl mt-4 bg-white rounded-lg shadow p-4" aria-label="ハイスコア">
+  <h2 class="font-semibold text-slate-700 mb-2">ハイスコア（クリア時間・上位10件）</h2>
+  <ol id="hsList" class="text-sm text-slate-600 list-decimal pl-6 space-y-1"></ol>
+  <button id="clearHs" class="mt-2 text-xs text-rose-600 hover:underline">履歴を消去</button>
+</section>
+
+<div id="dialog" class="dialog fixed inset-0 hidden flex items-center justify-center" role="dialog" aria-modal="true">
+  <div class="bg-white rounded-lg p-6 max-w-sm w-full mx-4 shadow-xl">
+    <h3 id="dialogTitle" class="text-xl font-bold mb-2"></h3>
+    <p id="dialogMsg" class="text-slate-700 mb-4"></p>
+    <button id="dialogOk" class="w-full px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 font-semibold">もう一度</button>
+  </div>
+</div>
+
+<footer class="text-xs text-slate-500 mt-6">localStorage に保存 / 操作: 左=開放, 右=旗, 中=周辺チェック, キーボード=矢印+Enter+F</footer>
+
+<script>
+(() => {
+  const COLS = 30, ROWS = 16, MINES = 99;
+  const HS_KEY = 'minesweeper-expert-30-hs';
+  let board = [];
+  let firstClick = true;
+  let gameOver = false;
+  let gameWon = false;
+  let timerStart = 0;
+  let timerInterval = null;
+  let elapsed = 0;
+  let flags = 0;
+  let openedCount = 0;
+  let focusedR = 0, focusedC = 0;
+
+  const $board = document.getElementById('board');
+  const $mineCount = document.getElementById('mineCount');
+  const $timer = document.getElementById('timer');
+  const $status = document.getElementById('status');
+  const $reset = document.getElementById('resetBtn');
+  const $zoom = document.getElementById('zoom');
+  const $zoomVal = document.getElementById('zoomVal');
+  const $dialog = document.getElementById('dialog');
+  const $dialogTitle = document.getElementById('dialogTitle');
+  const $dialogMsg = document.getElementById('dialogMsg');
+  const $dialogOk = document.getElementById('dialogOk');
+  const $hsList = document.getElementById('hsList');
+
+  function initBoard() {
+    board = [];
+    for (let r = 0; r < ROWS; r++) {
+      const row = [];
+      for (let c = 0; c < COLS; c++) {
+        row.push({ mine: false, open: false, flag: false, count: 0 });
+      }
+      board.push(row);
+    }
+    firstClick = true;
+    gameOver = false;
+    gameWon = false;
+    flags = 0;
+    openedCount = 0;
+    elapsed = 0;
+    if (timerInterval) clearInterval(timerInterval);
+    $timer.textContent = '0';
+    $mineCount.textContent = MINES;
+    $status.textContent = '準備中';
+    render();
+  }
+
+  // 初手安全保証: 最初のクリックセルと周囲8マスには機雷を置かない
+  function placeMines(safeR, safeC) {
+    const forbidden = new Set();
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const nr = safeR + dr, nc = safeC + dc;
+        if (nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS) {
+          forbidden.add(nr * COLS + nc);
+        }
+      }
+    }
+    let placed = 0;
+    while (placed < MINES) {
+      const idx = Math.floor(Math.random() * ROWS * COLS);
+      if (forbidden.has(idx)) continue;
+      const r = Math.floor(idx / COLS), c = idx % COLS;
+      if (board[r][c].mine) continue;
+      board[r][c].mine = true;
+      placed++;
+    }
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (board[r][c].mine) continue;
+        let cnt = 0;
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            const nr = r + dr, nc = c + dc;
+            if (nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS && board[nr][nc].mine) cnt++;
+          }
+        }
+        board[r][c].count = cnt;
+      }
+    }
+  }
+
+  function startTimer() {
+    timerStart = Date.now();
+    timerInterval = setInterval(() => {
+      elapsed = Math.floor((Date.now() - timerStart) / 1000);
+      $timer.textContent = elapsed;
+    }, 250);
+  }
+
+  // 再帰展開: count=0 のセルを開いたら周囲を自動展開
+  function openCell(r, c) {
+    if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return;
+    const cell = board[r][c];
+    if (cell.open || cell.flag) return;
+    cell.open = true;
+    openedCount++;
+    if (cell.mine) {
+      gameOver = true;
+      return;
+    }
+    if (cell.count === 0) {
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          if (dr === 0 && dc === 0) continue;
+          openCell(r + dr, c + dc);
+        }
+      }
+    }
+  }
+
+  function handleLeft(r, c) {
+    if (gameOver || gameWon) return;
+    const cell = board[r][c];
+    if (cell.flag) return;
+    if (firstClick) {
+      placeMines(r, c);
+      firstClick = false;
+      startTimer();
+      $status.textContent = 'プレイ中';
+    }
+    openCell(r, c);
+    if (gameOver) {
+      revealAll();
+      endGame(false);
+    } else {
+      checkWin();
+    }
+    render();
+  }
+
+  function handleRight(r, c) {
+    if (gameOver || gameWon || firstClick) return;
+    const cell = board[r][c];
+    if (cell.open) return;
+    cell.flag = !cell.flag;
+    flags += cell.flag ? 1 : -1;
+    $mineCount.textContent = MINES - flags;
+    render();
+  }
+
+  // chord / 中クリック: 数字セルで周囲の旗数==count なら未開放を全開放
+  function handleChord(r, c) {
+    if (gameOver || gameWon || firstClick) return;
+    const cell = board[r][c];
+    if (!cell.open || cell.count === 0) return;
+    let flagCnt = 0;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const nr = r + dr, nc = c + dc;
+        if (nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS && board[nr][nc].flag) flagCnt++;
+      }
+    }
+    if (flagCnt !== cell.count) return;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dr === 0 && dc === 0) continue;
+        const nr = r + dr, nc = c + dc;
+        if (nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS) {
+          const nb = board[nr][nc];
+          if (!nb.open && !nb.flag) openCell(nr, nc);
+        }
+      }
+    }
+    if (gameOver) {
+      revealAll();
+      endGame(false);
+    } else {
+      checkWin();
+    }
+    render();
+  }
+
+  function revealAll() {
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (board[r][c].mine) board[r][c].open = true;
+      }
+    }
+  }
+
+  function checkWin() {
+    const safeTotal = ROWS * COLS - MINES;
+    let openedSafe = 0;
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (board[r][c].open && !board[r][c].mine) openedSafe++;
+      }
+    }
+    if (openedSafe === safeTotal) {
+      gameWon = true;
+      endGame(true);
+    }
+  }
+
+  function endGame(win) {
+    if (timerInterval) clearInterval(timerInterval);
+    $status.textContent = win ? 'クリア！' : '失敗';
+    if (win) {
+      saveScore(elapsed);
+      $dialogTitle.textContent = 'クリア！';
+      $dialogMsg.textContent = `タイム: ${elapsed} 秒 でクリアしました。`;
+    } else {
+      $dialogTitle.textContent = '失敗';
+      $dialogMsg.textContent = '機雷を踏みました。もう一度挑戦しましょう。';
+    }
+    $dialog.classList.remove('hidden');
+  }
+
+  function saveScore(t) {
+    const list = JSON.parse(localStorage.getItem(HS_KEY) || '[]');
+    list.push({ time: t, date: new Date().toISOString().slice(0, 16).replace('T', ' ') });
+    list.sort((a, b) => a.time - b.time);
+    localStorage.setItem(HS_KEY, JSON.stringify(list.slice(0, 10)));
+    renderHs();
+  }
+
+  function renderHs() {
+    const list = JSON.parse(localStorage.getItem(HS_KEY) || '[]');
+    if (list.length === 0) {
+      $hsList.innerHTML = '<li class="list-none text-slate-400">記録なし</li>';
+    } else {
+      $hsList.innerHTML = list.map(e => `<li>${e.time}秒 <span class="text-slate-400 text-xs">(${e.date})</span></li>`).join('');
+    }
+  }
+
+  function cellLabel(cell) {
+    if (cell.flag) return '🚩';
+    if (!cell.open) return '';
+    if (cell.mine) return '💣';
+    if (cell.count === 0) return '';
+    return cell.count;
+  }
+
+  function render() {
+    let html = '';
+    for (let r = 0; r < ROWS; r++) {
+      html += '<div class="row" role="row">';
+      for (let c = 0; c < COLS; c++) {
+        const cell = board[r][c];
+        let cls = 'cell';
+        if (cell.open) cls += ' open';
+        if (cell.open && cell.mine) cls += ' mine';
+        if (cell.flag) cls += ' flag';
+        if (cell.open && !cell.mine && cell.count > 0) cls += ' c' + cell.count;
+        const tab = (r === focusedR && c === focusedC) ? '0' : '-1';
+        const label = `行${r+1}列${c+1} ${cell.open ? (cell.mine ? '機雷' : '数字'+cell.count) : (cell.flag ? '旗' : '未開放')}`;
+        html += `<button class="${cls}" data-r="${r}" data-c="${c}" tabindex="${tab}" role="gridcell" aria-label="${label}">${cellLabel(cell)}</button>`;
+      }
+      html += '</div>';
+    }
+    $board.innerHTML = html;
+  }
+
+  $board.addEventListener('click', e => {
+    const t = e.target.closest('.cell');
+    if (!t) return;
+    const r = +t.dataset.r, c = +t.dataset.c;
+    focusedR = r; focusedC = c;
+    handleLeft(r, c);
+  });
+  $board.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    const t = e.target.closest('.cell');
+    if (!t) return;
+    const r = +t.dataset.r, c = +t.dataset.c;
+    focusedR = r; focusedC = c;
+    handleRight(r, c);
+  });
+  $board.addEventListener('auxclick', e => {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    const t = e.target.closest('.cell');
+    if (!t) return;
+    handleChord(+t.dataset.r, +t.dataset.c);
+  });
+  // chord (左右同時)
+  let pressedButtons = 0;
+  $board.addEventListener('mousedown', e => {
+    pressedButtons |= (1 << e.button);
+    if ((pressedButtons & 1) && (pressedButtons & 2)) {
+      const t = e.target.closest('.cell');
+      if (t) handleChord(+t.dataset.r, +t.dataset.c);
+    }
+  });
+  $board.addEventListener('mouseup', e => {
+    pressedButtons &= ~(1 << e.button);
+  });
+
+  document.addEventListener('keydown', e => {
+    if ($dialog.classList.contains('hidden') === false) return;
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter',' ','f','F'].includes(e.key)) {
+      e.preventDefault();
+      if (e.key === 'ArrowUp') focusedR = Math.max(0, focusedR - 1);
+      if (e.key === 'ArrowDown') focusedR = Math.min(ROWS - 1, focusedR + 1);
+      if (e.key === 'ArrowLeft') focusedC = Math.max(0, focusedC - 1);
+      if (e.key === 'ArrowRight') focusedC = Math.min(COLS - 1, focusedC + 1);
+      if (e.key === 'Enter' || e.key === ' ') handleLeft(focusedR, focusedC);
+      if (e.key === 'f' || e.key === 'F') handleRight(focusedR, focusedC);
+      render();
+      const btn = $board.querySelector(`[data-r="${focusedR}"][data-c="${focusedC}"]`);
+      if (btn) btn.focus();
+    }
+  });
+
+  $reset.addEventListener('click', () => {
+    $dialog.classList.add('hidden');
+    initBoard();
+  });
+  $dialogOk.addEventListener('click', () => {
+    $dialog.classList.add('hidden');
+    initBoard();
+  });
+  $zoom.addEventListener('input', () => {
+    const v = $zoom.value;
+    $zoomVal.textContent = v + '%';
+    $board.style.transform = `scale(${v / 100})`;
+  });
+  document.getElementById('clearHs').addEventListener('click', () => {
+    if (confirm('ハイスコアを消去しますか？')) {
+      localStorage.removeItem(HS_KEY);
+      renderHs();
+    }
+  });
+
+  initBoard();
+  renderHs();
+})();
+</script>
+</body>
+</html>
